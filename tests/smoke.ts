@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	AssistantMessageComponent,
 	initTheme,
@@ -11,7 +11,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { toolActivityLabel } from "../activity/labels.ts";
 import { formatElapsedTime } from "../activity/timer.ts";
-import quietActivity from "../index.ts";
+import { createActivityDisplay } from "../activity/display.ts";
+import { fallbackThinkingLabel } from "../activity/thinking-label.ts";
+import quietActivity, { thinkingLabelsEnabled, thinkingTextOf } from "../index.ts";
 
 type EventHandler = (event: unknown, ctx: TestContext) => unknown;
 
@@ -610,6 +612,91 @@ function assertNonTuiLifecycle(): void {
 	}
 }
 
+
+/** Reading the reasoning out of a streaming assistant message. */
+function assertThinkingText(): void {
+	assert.equal(thinkingTextOf({ content: [{ type: "thinking", thinking: "first" }] }), "first");
+	// Providers differ on the field name.
+	assert.equal(thinkingTextOf({ content: [{ type: "thinking", text: "second" }] }), "second");
+	assert.equal(
+		thinkingTextOf({ content: [{ type: "thinking", thinking: "a" }, { type: "text", text: "b" }, { type: "thinking", thinking: "c" }] }),
+		"a\n\nc",
+	);
+	assert.equal(thinkingTextOf({ content: [{ type: "text", text: "answer only" }] }), "");
+	assert.equal(thinkingTextOf({ content: "thinking as a string" }), "");
+	assert.equal(thinkingTextOf(undefined), "");
+}
+
+/** The label without pi-thinking-steps: one line, first sentence, clipped. */
+function assertFallbackThinkingLabel(): void {
+	assert.equal(
+		fallbackThinkingLabel("  Check the **noise budget** at N=2^15.\n\nThen rerun everything.  "),
+		"Check the noise budget at N=2^15.",
+	);
+	assert.equal(fallbackThinkingLabel("\u001b[2J\u001b[1;1Hplain"), "plain");
+	const long = fallbackThinkingLabel("word ".repeat(60));
+	assert(long.length <= 68, `label is ${long.length} characters`);
+	assert(long.endsWith("…"));
+	assert.equal(fallbackThinkingLabel("   "), "Thinking");
+}
+
+/** The reasoning shows on the activity line, and a running tool outranks it. */
+function assertThinkingLine(): void {
+	const messages: Array<string | undefined> = [];
+	const ctx = {
+		mode: "tui",
+		ui: {
+			theme: { fg: (_name: string, text: string) => text },
+			setWorkingMessage: (message?: string) => {
+				messages.push(message);
+			},
+			setWorkingVisible: () => {},
+		},
+	} as unknown as TestContext;
+	const display = createActivityDisplay(
+		() => true,
+		() => false,
+	);
+	const extensionCtx = ctx as unknown as ExtensionContext;
+	display.reset(extensionCtx, Date.now());
+	display.thinking(extensionCtx, "Planning: which N to test");
+	assert.equal(messages.at(-1), "Planning: which N to test...");
+
+	display.start(
+		{ toolCallId: "1", toolName: "bash", args: { command: "cargo bench" } } as never,
+		extensionCtx,
+	);
+	assert.match(String(messages.at(-1)), /^Running cargo bench/);
+
+	// A finished tool must not bring back the reasoning it replaced.
+	display.end({ toolCallId: "1", toolName: "bash", result: {} } as never, extensionCtx);
+	assert.doesNotMatch(String(messages.at(-1)), /Planning/);
+
+	display.thinking(extensionCtx, "Verifying the parameters");
+	assert.equal(messages.at(-1), "Verifying the parameters...");
+
+	display.clear(extensionCtx);
+	assert.equal(messages.at(-1), undefined);
+}
+
+/** The kill switch: PI_QUIET_ACTIVITY_THINKING=0 leaves reasoning off the line. */
+function assertThinkingSwitch(): void {
+	const before = process.env.PI_QUIET_ACTIVITY_THINKING;
+	try {
+		delete process.env.PI_QUIET_ACTIVITY_THINKING;
+		assert.equal(thinkingLabelsEnabled(), true);
+		for (const value of ["0", "false", "off", "NO"]) {
+			process.env.PI_QUIET_ACTIVITY_THINKING = value;
+			assert.equal(thinkingLabelsEnabled(), false, value);
+		}
+		process.env.PI_QUIET_ACTIVITY_THINKING = "1";
+		assert.equal(thinkingLabelsEnabled(), true);
+	} finally {
+		if (before === undefined) delete process.env.PI_QUIET_ACTIVITY_THINKING;
+		else process.env.PI_QUIET_ACTIVITY_THINKING = before;
+	}
+}
+
 export default function smokeTest(_pi: ExtensionAPI): void {
 	initTheme();
 	assertNonTuiLifecycle();
@@ -618,6 +705,10 @@ export default function smokeTest(_pi: ExtensionAPI): void {
 	assertLiveTimer();
 	assertCancelledRun();
 	assertLiveView();
+	assertThinkingText();
+	assertFallbackThinkingLabel();
+	assertThinkingLine();
+	assertThinkingSwitch();
 	const harness = createHarness();
 	emit(harness, "session_start");
 	assertActivityDisplay(harness);

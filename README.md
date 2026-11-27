@@ -33,6 +33,23 @@ When the agent settles, the working line disappears and a compact elapsed time a
 
 Some models, including Claude Opus 5 through GitHub Copilot, can put useful details in a tool-calling turn and finish with only a short phrase. Quiet mode now asks the model to repeat those details in a self-contained final response. Rendering stays display-only. Tool execution and saved session data are unchanged, but the extra instruction is part of the model's system prompt while quiet mode is enabled in the TUI.
 
+## Thinking on the activity line
+
+Quiet mode hides thinking blocks, so the reasoning would otherwise be invisible. While the model reasons and no tool is running, the activity line names what it is reasoning about:
+
+```text
+(2s) ✓ Verify the log base before touching the code...
+```
+
+When [pi-thinking-steps](https://github.com/kevinvargasl/pi-thinking-steps) is installed, its own parsers decide the words: the line shows the step it would draw in its thinking panel, role icon included (`✓` verifying, `↔` comparing, and so on), clipped to one line. Reading it is a best-effort import of that package's `parse.ts`; without it the first sentence of the reasoning is used, and a failed import never affects a run.
+
+Two rules keep the line honest:
+
+- A running tool outranks the reasoning: the tool is the sharper fact, and the reasoning label is dropped rather than restored when the tool ends.
+- Reasoning is read after a 400 ms pause, not on every token, and an unchanged burst is not rendered again.
+
+Set `PI_QUIET_ACTIVITY_THINKING=0` to leave reasoning off the line entirely.
+
 ## Toggle
 
 Press:

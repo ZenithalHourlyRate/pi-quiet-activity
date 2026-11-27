@@ -20,11 +20,19 @@ import {
 } from "./activity/display.ts";
 import { formatElapsedTime } from "./activity/timer.ts";
 import {
+	fallbackThinkingLabel,
+	loadThinkingReader,
+	type ThinkingReader,
+} from "./activity/thinking-label.ts";
+import {
 	createQuietRenderPatcher,
 	type QuietRenderPatcher,
 } from "./render/index.ts";
 
 const SHORTCUT = "f9";
+/** Reasoning streams token by token; reading it on every token would parse the same text hundreds of times. */
+const THINKING_DEBOUNCE_MS = 400;
+const WHILE_THINKING_HINT = "What the model is reasoning about, while it has not called a tool yet.";
 const FINAL_RESPONSE_INSTRUCTION =
 	"Quiet activity hides text from assistant turns that call tools. After tool use finishes, provide a self-contained final response. Repeat any result or explanation the user needs from earlier tool-calling turns.";
 const CONFIG_PATH = join(
@@ -219,6 +227,30 @@ function register(pi: ExtensionAPI, state: QuietState): void {
 			return Promise.resolve();
 		},
 	});
+	// pi-thinking-steps parses the reasoning when it is installed, so this line
+	// agrees with the thinking panel that extension draws.
+	let readThinking: ThinkingReader = fallbackThinkingLabel;
+	void loadThinkingReader()
+		.then((reader) => {
+			readThinking = reader;
+		})
+		.catch(() => {});
+	/** The tail of the reasoning already shown, so an unchanged burst is not re-rendered. */
+	let shownThinking = "";
+	let pendingThinking: ReturnType<typeof setTimeout> | undefined;
+
+	function scheduleThinkingLabel(ctx: ExtensionContext, text: string): void {
+		if (pendingThinking !== undefined) clearTimeout(pendingThinking);
+		pendingThinking = setTimeout(() => {
+			pendingThinking = undefined;
+			const key = text.slice(-400);
+			if (key === shownThinking) return;
+			shownThinking = key;
+			state.activity.thinking(ctx, readThinking(text));
+		}, THINKING_DEBOUNCE_MS);
+		pendingThinking.unref?.();
+	}
+
 	pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
 		if (ctx.mode === "tui") state.renderer.install();
 		state.activity.reset(ctx);
@@ -259,16 +291,26 @@ function register(pi: ExtensionAPI, state: QuietState): void {
 	});
 	pi.on(
 		"tool_execution_start",
-		(event: ToolExecutionStartEvent, ctx: ExtensionContext) =>
-			state.activity.start(event, ctx),
+		(event: ToolExecutionStartEvent, ctx: ExtensionContext) => {
+			shownThinking = "";
+			state.activity.start(event, ctx);
+		},
 	);
 	pi.on(
 		"tool_execution_end",
 		(event: ToolExecutionEndEvent, ctx: ExtensionContext) =>
 			state.activity.end(event, ctx),
 	);
+	pi.on("message_update", (event: unknown, ctx: ExtensionContext) => {
+		if (!thinkingLabelsEnabled()) return;
+		if (ctx.mode !== "tui" || state.mode.current !== "enabled") return;
+		const text = thinkingTextOf((event as { message?: unknown }).message);
+		if (!text) return;
+		scheduleThinkingLabel(ctx, text);
+	});
 	pi.on("agent_settled", (event: AgentSettledEvent, ctx: ExtensionContext) => {
 		state.activity.clear(ctx);
+		shownThinking = "";
 		const startedAt = state.startedAt;
 		state.startedAt = undefined;
 		// Pi 1.1+ distinguishes cancellation from successful settlement. An
@@ -297,4 +339,32 @@ function register(pi: ExtensionAPI, state: QuietState): void {
 
 export default function quietActivityExtension(pi: ExtensionAPI): void {
 	register(pi, createState());
+}
+
+/**
+ * The reasoning blocks of a streaming assistant message, or an empty string.
+ * Providers differ on the field name, so both spellings are read.
+ */
+export function thinkingTextOf(message: unknown): string {
+	const content = (message as { content?: unknown } | undefined)?.content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (typeof block !== "object" || block === null) continue;
+		const { type, thinking, text } = block as {
+			type?: string;
+			thinking?: string;
+			text?: string;
+		};
+		if (type !== "thinking") continue;
+		const value = thinking ?? text;
+		if (value) parts.push(value);
+	}
+	return parts.join("\n\n");
+}
+
+/** PI_QUIET_ACTIVITY_THINKING=0 keeps the line free of reasoning. */
+export function thinkingLabelsEnabled(): boolean {
+	const value = (process.env.PI_QUIET_ACTIVITY_THINKING ?? "").trim().toLowerCase();
+	return !(value === "0" || value === "false" || value === "off" || value === "no");
 }
