@@ -61,11 +61,27 @@ function setElapsed(
 	(message as ElapsedMessage)[ELAPSED_METADATA] = elapsed;
 }
 
+/**
+ * What quiet mode hides. "all" is the original behavior: thinking, narration and
+ * tool rows. "tools" leaves the transcript as Pi wrote it except for tool rows,
+ * so a thinking panel (pi-thinking-steps) stays readable while command output
+ * does not.
+ */
+export type QuietScope = "all" | "tools";
+
 export interface AssistantRenderPatch {
 	install(): void;
 	refresh(): void;
 	finish(elapsed: string): void;
 	uninstall(): void;
+}
+
+/** The message as quiet mode renders it: thinking removed only in the "all" scope. */
+export function applyQuietScope(
+	message: AssistantMessage,
+	scope: QuietScope,
+): AssistantMessage {
+	return scope === "all" ? removeThinking(message) : message;
 }
 
 function removeThinking(message: AssistantMessage): AssistantMessage {
@@ -79,10 +95,11 @@ function removeThinking(message: AssistantMessage): AssistantMessage {
 function renderMessage(
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 	message: AssistantMessage,
 ): AssistantMessage {
 	return isEnabled() && !live.showsMessage(message)
-		? removeThinking(message)
+		? applyQuietScope(message, scope())
 		: message;
 }
 
@@ -90,9 +107,12 @@ function shouldHide(
 	state: PatchState,
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 	component: AssistantMessageComponent,
 ): boolean {
 	if (!isEnabled()) return false;
+	// With only tool rows hidden, the assistant text is the reader's context.
+	if (scope() === "tools") return false;
 	const runtime = getRuntimeState(component);
 	const renderState = state.components.get(component);
 	const message = renderState?.originalMessage ?? runtime.lastMessage;
@@ -105,6 +125,7 @@ function createPatches(
 	state: PatchState,
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 	originals: RenderMethods,
 ): RenderMethods {
 	return {
@@ -119,7 +140,7 @@ function createPatches(
 				message === previous?.renderedMessage ? previous.originalMessage : message;
 			const isStreaming = requestedStreaming ?? runtime.isStreaming;
 			live.track(originalMessage);
-			const renderedMessage = renderMessage(isEnabled, live, originalMessage);
+			const renderedMessage = renderMessage(isEnabled, live, scope, originalMessage);
 
 			state.components.set(this, {
 				originalMessage,
@@ -133,7 +154,7 @@ function createPatches(
 			this: AssistantMessageComponent,
 			...args: Parameters<AssistantRender>
 		): string[] {
-			if (shouldHide(state, isEnabled, live, this)) return [];
+			if (shouldHide(state, isEnabled, live, scope, this)) return [];
 			const lines = originals.render.call(this, ...args);
 			const elapsed = state.components.get(this)?.elapsed ?? getElapsed(this);
 			return isEnabled() && elapsed ? [elapsed, ...lines] : lines;
@@ -162,6 +183,7 @@ function install(
 	state: PatchState,
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 ): void {
 	if (state.originals) return;
 
@@ -170,7 +192,7 @@ function install(
 		render: prototype.render,
 		update: prototype.updateContent,
 	};
-	const patches = createPatches(state, isEnabled, live, originals);
+	const patches = createPatches(state, isEnabled, live, scope, originals);
 	state.originals = originals;
 	state.patches = patches;
 	prototype.updateContent = patches.update;
@@ -181,13 +203,14 @@ function refresh(
 	state: PatchState,
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 ): void {
 	const update = state.originals?.update;
 	if (!update) return;
 
 	for (const [component, renderState] of state.components) {
 		const { originalMessage } = renderState;
-		const renderedMessage = renderMessage(isEnabled, live, originalMessage);
+		const renderedMessage = renderMessage(isEnabled, live, scope, originalMessage);
 		// Folding a run calls this after every run, so only rebuild messages whose
 		// thinking visibility changed.
 		const wasStripped = renderState.renderedMessage !== originalMessage;
@@ -224,11 +247,12 @@ function uninstall(state: PatchState): void {
 export function createAssistantRenderPatch(
 	isEnabled: EnabledCheck,
 	live: LiveRun,
+	scope: () => QuietScope,
 ): AssistantRenderPatch {
 	const state: PatchState = { components: new Map() };
 	return {
-		install: () => install(state, isEnabled, live),
-		refresh: () => refresh(state, isEnabled, live),
+		install: () => install(state, isEnabled, live, scope),
+		refresh: () => refresh(state, isEnabled, live, scope),
 		finish: (elapsed) => finish(state, elapsed),
 		uninstall: () => uninstall(state),
 	};

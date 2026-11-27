@@ -12,6 +12,7 @@ import {
 import { toolActivityLabel } from "../activity/labels.ts";
 import { formatElapsedTime } from "../activity/timer.ts";
 import { createActivityDisplay } from "../activity/display.ts";
+import { applyQuietScope } from "../render/assistant.ts";
 import { fallbackThinkingLabel } from "../activity/thinking-label.ts";
 import quietActivity, { thinkingLabelsEnabled, thinkingTextOf } from "../index.ts";
 
@@ -613,6 +614,28 @@ function assertNonTuiLifecycle(): void {
 }
 
 
+/** The scope decides what quiet mode hides: thinking and narration, or tool rows only. */
+function assertQuietScope(): void {
+	const message = {
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "secret process" },
+			{ type: "text", text: "narration" },
+		],
+	} as unknown as AssistantMessage;
+
+	const hidden = applyQuietScope(message, "all");
+	assert.equal(hidden.content.some((part) => part.type === "thinking"), false);
+	assert.equal(hidden.content.some((part) => part.type === "text"), true);
+
+	// "tools" leaves the thinking panel and the narration alone.
+	assert.equal(applyQuietScope(message, "tools"), message);
+	assert.equal(
+		applyQuietScope(message, "tools").content.filter((part) => part.type === "thinking").length,
+		1,
+	);
+}
+
 /** Reading the reasoning out of a streaming assistant message. */
 function assertThinkingText(): void {
 	assert.equal(thinkingTextOf({ content: [{ type: "thinking", thinking: "first" }] }), "first");
@@ -705,6 +728,7 @@ export default function smokeTest(_pi: ExtensionAPI): void {
 	assertLiveTimer();
 	assertCancelledRun();
 	assertLiveView();
+	assertQuietScope();
 	assertThinkingText();
 	assertFallbackThinkingLabel();
 	assertThinkingLine();

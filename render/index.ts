@@ -1,4 +1,4 @@
-import { createAssistantRenderPatch } from "./assistant.ts";
+import { createAssistantRenderPatch, type QuietScope } from "./assistant.ts";
 import { createLiveRun } from "./live.ts";
 import { createToolRenderPatch } from "./tool.ts";
 
@@ -14,9 +14,10 @@ export interface QuietRenderPatcher {
 export function createQuietRenderPatcher(
 	isEnabled: () => boolean,
 	isLiveEnabled: () => boolean,
+	scope: () => QuietScope = () => "all",
 ): QuietRenderPatcher {
 	const live = createLiveRun(isLiveEnabled);
-	const assistant = createAssistantRenderPatch(isEnabled, live);
+	const assistant = createAssistantRenderPatch(isEnabled, live, scope);
 	const tool = createToolRenderPatch(isEnabled, live);
 
 	return {

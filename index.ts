@@ -28,6 +28,7 @@ import {
 	createQuietRenderPatcher,
 	type QuietRenderPatcher,
 } from "./render/index.ts";
+import type { QuietScope } from "./render/assistant.ts";
 
 const SHORTCUT = "f9";
 /** Reasoning streams token by token; reading it on every token would parse the same text hundreds of times. */
@@ -52,6 +53,8 @@ const OPTION_LABELS: Record<QuietOption, string> = {
 
 interface QuietState {
 	mode: { current: QuietMode };
+	/** "all" hides thinking and narration too; "tools" hides only tool rows. */
+	scope: { current: QuietScope };
 	timer: { enabled: boolean };
 	live: { enabled: boolean };
 	activity: ActivityDisplay;
@@ -64,6 +67,13 @@ interface Settings {
 	mode: QuietMode;
 	timerEnabled: boolean;
 	liveEnabled: boolean;
+	scope: QuietScope;
+}
+
+/** PI_QUIET_ACTIVITY_SCOPE=tools, or "scope": "tools" in the config file. */
+function readScope(value: unknown): QuietScope | undefined {
+	const candidate = typeof value === "string" ? value.trim().toLowerCase() : "";
+	return candidate === "tools" || candidate === "all" ? candidate : undefined;
 }
 
 function loadSettings(): Settings {
@@ -72,14 +82,21 @@ function loadSettings(): Settings {
 			enabled?: unknown;
 			timerEnabled?: unknown;
 			liveEnabled?: unknown;
+			scope?: unknown;
 		};
 		return {
 			mode: config.enabled === false ? "disabled" : "enabled",
 			timerEnabled: config.timerEnabled !== false,
 			liveEnabled: config.liveEnabled === true,
+			scope: readScope(process.env.PI_QUIET_ACTIVITY_SCOPE) ?? readScope(config.scope) ?? "all",
 		};
 	} catch {
-		return { mode: "enabled", timerEnabled: true, liveEnabled: false };
+		return {
+			mode: "enabled",
+			timerEnabled: true,
+			liveEnabled: false,
+			scope: readScope(process.env.PI_QUIET_ACTIVITY_SCOPE) ?? "all",
+		};
 	}
 }
 
@@ -90,6 +107,7 @@ function saveSettings(state: QuietState): boolean {
 			enabled: state.mode.current === "enabled",
 			timerEnabled: state.timer.enabled,
 			liveEnabled: state.live.enabled,
+			scope: state.scope.current,
 		};
 		writeFileSync(
 			CONFIG_PATH,
@@ -108,12 +126,18 @@ function createState(): QuietState {
 	const timer = { enabled: settings.timerEnabled };
 	const live = { enabled: settings.liveEnabled };
 	const isEnabled = () => mode.current === "enabled";
+	const scope = { current: settings.scope };
 	return {
 		mode,
+		scope,
 		timer,
 		live,
 		activity: createActivityDisplay(isEnabled, () => timer.enabled),
-		renderer: createQuietRenderPatcher(isEnabled, () => live.enabled),
+		renderer: createQuietRenderPatcher(
+			isEnabled,
+			() => live.enabled,
+			() => scope.current,
+		),
 		runFailed: false,
 	};
 }
