@@ -33,6 +33,16 @@ When the agent settles, the working line disappears and a compact elapsed time a
 
 Some models, including Claude Opus 5 through GitHub Copilot, can put useful details in a tool-calling turn and finish with only a short phrase. Quiet mode now asks the model to repeat those details in a self-contained final response. Rendering stays display-only. Tool execution and saved session data are unchanged, but the extra instruction is part of the model's system prompt while quiet mode is enabled in the TUI.
 
+## Scope: hide tool rows only
+
+By default quiet mode hides thinking, intermediate narration and tool rows together. If you want to keep a thinking panel (for example the list that [pi-thinking-steps](https://github.com/kevinvargasl/pi-thinking-steps) renders) and hide only the command output, set the scope:
+
+```json
+{ "enabled": true, "scope": "tools" }
+```
+
+in `~/.pi/agent/extension-data/quiet-activity/config.json`, or `PI_QUIET_ACTIVITY_SCOPE=tools` in the environment. In that scope the transcript keeps the thinking blocks and the assistant's own text, tool rows render nothing, and the activity line behaves as before. `"all"` is the default and is what F9 toggles.
+
 ## Thinking on the activity line
 
 Quiet mode hides thinking blocks, so the reasoning would otherwise be invisible. While the model reasons and no tool is running, the activity line names what it is reasoning about:
